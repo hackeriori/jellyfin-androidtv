@@ -9,9 +9,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -218,7 +220,9 @@ class HoverPreviewOverlay(
 
 	private var anchorView: View? = null
 	private var rootView: ViewGroup? = null
+	private var previewView: ViewGroup? = null
 	private var playerView: PlayerView? = null
+	private var titleView: TextView? = null
 	private var currentPlayer: ExoPlayer? = null
 	private var aspectRatio: Float = DEFAULT_PREVIEW_ASPECT_RATIO
 
@@ -231,14 +235,14 @@ class HoverPreviewOverlay(
 		true
 	}
 
-	fun show(anchor: View, exoPlayer: ExoPlayer) {
+	fun show(anchor: View, exoPlayer: ExoPlayer, title: String?) {
 		cleanup()
 
 		val root = findOverlayRoot(anchor) ?: return
-		val view = LayoutInflater.from(anchor.context)
-			.inflate(R.layout.view_hover_preview_player, root, false) as PlayerView
-		view.apply {
-			player = exoPlayer
+		val preview = LayoutInflater.from(anchor.context)
+			.inflate(R.layout.view_hover_preview_player, root, false) as ViewGroup
+		val view = preview.findViewById<PlayerView>(R.id.hover_preview_player)
+		preview.apply {
 			alpha = 0f
 			isFocusable = false
 			isFocusableInTouchMode = false
@@ -246,16 +250,32 @@ class HoverPreviewOverlay(
 			importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 			translationZ = PREVIEW_OVERLAY_TRANSLATION_Z
 		}
-
+		view.apply {
+			player = exoPlayer
+			isFocusable = false
+			isFocusableInTouchMode = false
+			isClickable = false
+			importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+		}
 		anchorView = anchor
 		rootView = root
+		previewView = preview
 		playerView = view
+		this.titleView = preview.findViewById(R.id.hover_preview_title)
 		currentPlayer = exoPlayer
 		aspectRatio = DEFAULT_PREVIEW_ASPECT_RATIO
+		setTitle(title)
 
-		root.addView(view, createLayoutParams(root, 0, 0))
+		root.addView(preview, createLayoutParams(root, 0, 0))
 		root.viewTreeObserver.addOnPreDrawListener(preDrawListener)
 		updatePosition()
+	}
+
+	fun setTitle(title: String?) {
+		val titleView = titleView ?: return
+		val text = title?.trim().orEmpty()
+		titleView.text = text
+		titleView.visibility = if (text.isNotEmpty()) View.VISIBLE else View.GONE
 	}
 
 	fun hide(exoPlayer: ExoPlayer) {
@@ -271,7 +291,7 @@ class HoverPreviewOverlay(
 
 	fun onFirstFrame(exoPlayer: ExoPlayer) {
 		if (currentPlayer !== exoPlayer) return
-		playerView?.animate()
+		previewView?.animate()
 			?.alpha(1f)
 			?.setDuration(PREVIEW_FADE_IN_DURATION_MS)
 			?.start()
@@ -286,7 +306,7 @@ class HoverPreviewOverlay(
 	private fun updatePosition() {
 		val anchor = anchorView ?: return
 		val root = rootView ?: return
-		val view = playerView ?: return
+		val view = previewView ?: return
 
 		if (!anchor.isAttachedToWindow || root.width <= 0 || root.height <= 0 ||
 			!anchor.getGlobalVisibleRect(visibleRect) || visibleRect.isEmpty
@@ -374,14 +394,16 @@ class HoverPreviewOverlay(
 			val observer = root.viewTreeObserver
 			if (observer.isAlive) observer.removeOnPreDrawListener(preDrawListener)
 		}
-		playerView?.let { view ->
+		playerView?.player = null
+		previewView?.let { view ->
 			view.animate().cancel()
-			view.player = null
 			(root ?: view.parent as? ViewGroup)?.removeView(view)
 		}
 		anchorView = null
 		rootView = null
+		previewView = null
 		playerView = null
+		titleView = null
 		currentPlayer = null
 	}
 }
@@ -393,6 +415,7 @@ class HoverPreviewOverlay(
 @Composable
 internal fun HoverPreviewVideo(
 	url: String,
+	title: String?,
 	anchorView: View,
 ) {
 	val httpDataSourceFactory = koinInject<HttpDataSource.Factory>()
@@ -422,6 +445,8 @@ internal fun HoverPreviewVideo(
 			}
 	}
 
+	SideEffect { overlay.setTitle(title) }
+
 	DisposableEffect(exoPlayer, url, anchorView) {
 		val listener = object : Player.Listener {
 			override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -442,7 +467,7 @@ internal fun HoverPreviewVideo(
 			}
 		}
 
-		overlay.show(anchorView, exoPlayer)
+		overlay.show(anchorView, exoPlayer, title)
 		exoPlayer.addListener(listener)
 		exoPlayer.setMediaItem(MediaItem.fromUri(url))
 		exoPlayer.prepare()

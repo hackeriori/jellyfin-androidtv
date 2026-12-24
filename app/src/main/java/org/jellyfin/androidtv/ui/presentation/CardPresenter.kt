@@ -1,5 +1,6 @@
 package org.jellyfin.androidtv.ui.presentation
 
+import android.content.Context
 import android.graphics.Rect
 import android.view.KeyEvent
 import android.view.View
@@ -305,6 +306,25 @@ private fun BaseRowItem.getDisplayConfig(imageType: ImageType, uniformAspect: Bo
 	)
 }
 
+private fun BaseRowItem.getHoverPreviewTitle(context: Context): String? {
+	val item = baseItem ?: return getCardName(context)
+	if (item.type != BaseItemKind.SEASON) return getCardName(context)
+
+	val seasonTitle = item.name?.takeIf { it.isNotBlank() } ?: when (item.indexNumber) {
+		0 -> context.getString(R.string.lbl_specials)
+		null -> null
+		else -> context.getString(R.string.lbl_season_number, item.indexNumber)
+	}
+	val seriesTitle = item.seriesName?.takeIf { it.isNotBlank() }
+		?: getCardName(context)?.takeIf { it != seasonTitle }
+
+	return listOfNotNull(seriesTitle, seasonTitle)
+		.filter { it.isNotBlank() }
+		.distinct()
+		.joinToString(" ")
+		.ifBlank { null }
+}
+
 @Composable
 @Stable
 private fun CardViewHolderContent(
@@ -322,6 +342,7 @@ private fun CardViewHolderContent(
 
 	val title = remember(item, context) { item?.getCardName(context) }
 	val subtitle = remember(item, context) { item?.getSubText(context) }
+	val previewTitle = remember(item, context) { item?.getHoverPreviewTitle(context) }
 	val displayConfig = remember(item, imageType, uniformAspect) { item?.getDisplayConfig(imageType, uniformAspect) }
 	if (item == null || displayConfig == null) return
 
@@ -336,6 +357,7 @@ private fun CardViewHolderContent(
 	if (previewUrl != null) {
 		HoverPreviewVideo(
 			url = previewUrl,
+			title = previewTitle,
 			anchorView = anchorView,
 		)
 	}
