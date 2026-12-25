@@ -141,7 +141,7 @@ val appModule = module {
 	// Non API related
 	single { DataRefreshService() }
 	single { HoverPreviewRepository(get()) }
-	single { HoverPreviewOverlay(androidContext()) }
+	single { HoverPreviewOverlay(androidContext(), get()) }
 	single { PlaybackControllerContainer() }
 	single { InteractionTrackerViewModel(get(), get()) }
 

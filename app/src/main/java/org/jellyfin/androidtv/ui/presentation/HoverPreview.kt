@@ -1,9 +1,12 @@
 package org.jellyfin.androidtv.ui.presentation
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.net.Uri
 import android.util.LruCache
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -20,30 +23,43 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.core.graphics.TypefaceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
+import org.jellyfin.androidtv.preference.UserPreferences
+import org.jellyfin.androidtv.ui.playback.getSubtitleMediaStreamCodec
 import org.jellyfin.playback.core.PlaybackManager
 import org.jellyfin.playback.core.model.PlayState
+import org.jellyfin.playback.media3.exoplayer.mapping.getFfmpegSubtitleMimeType
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.libraryApi
+import org.jellyfin.sdk.api.client.extensions.subtitleApi
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.api.client.extensions.videosApi
+import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.MediaSourceInfo
+import org.jellyfin.sdk.model.api.MediaStreamType
+import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.koin.compose.koinInject
 import timber.log.Timber
 import java.util.Locale
@@ -80,6 +96,21 @@ private val UNSUPPORTED_URL_HOSTS = listOf(
 	"dailymotion.com",
 )
 
+data class HoverPreview(
+	val url: String,
+	val subtitles: List<HoverPreviewSubtitle> = emptyList(),
+)
+
+data class HoverPreviewSubtitle(
+	val streamIndex: Int,
+	val url: String,
+	val mimeType: String,
+	val language: String?,
+	val label: String?,
+	val isDefault: Boolean,
+	val isForced: Boolean,
+)
+
 /**
  * Resolves preview videos (trailer or theme video) for library items.
  * Results are cached per item so scrubbing over cards does not repeat requests.
@@ -87,58 +118,107 @@ private val UNSUPPORTED_URL_HOSTS = listOf(
 class HoverPreviewRepository(
 	private val api: ApiClient,
 ) {
-	private data class CachedPreview(val url: String?)
+	private data class CachedPreview(val preview: HoverPreview?)
 
 	private val cache = LruCache<UUID, CachedPreview>(MAX_CACHE_ENTRIES)
 
-	suspend fun resolve(itemId: UUID, fallbackItemId: UUID? = null): String? {
-		cache.get(itemId)?.let { return it.url }
+	suspend fun resolve(itemId: UUID, fallbackItemId: UUID? = null): HoverPreview? {
+		cache.get(itemId)?.let { return it.preview }
 
-		val url = withContext(Dispatchers.IO) {
+		val preview = withContext(Dispatchers.IO) {
 			resolveItem(itemId) ?: fallbackItemId
 				?.takeIf { it != itemId }
 				?.let { resolveItem(it) }
 		}
 
-		Timber.d("Hover preview resolved item=%s url=%s", itemId, url)
-		cache.put(itemId, CachedPreview(url))
-		return url
+		Timber.d(
+			"Hover preview resolved item=%s url=%s subtitles=%d",
+			itemId,
+			preview?.url,
+			preview?.subtitles?.size ?: 0,
+		)
+		cache.put(itemId, CachedPreview(preview))
+		return preview
 	}
 
-	private suspend fun resolveItem(itemId: UUID): String? =
+	private suspend fun resolveItem(itemId: UUID): HoverPreview? =
 		resolveLocalTrailer(itemId)
 			?: resolveRemoteTrailer(itemId)
 			?: resolveThemeVideo(itemId)
 
-	private suspend fun resolveLocalTrailer(itemId: UUID): String? {
-		val trailers = api.userLibraryApi.getLocalTrailers(itemId = itemId).content
-		val trailer = trailers.firstOrNull() ?: return null
-		return getVideoStreamUrl(trailer.id)
+	private suspend fun resolveLocalTrailer(itemId: UUID): HoverPreview? {
+		val trailer = api.userLibraryApi.getLocalTrailers(itemId = itemId).content.firstOrNull() ?: return null
+		return resolveVideoItem(trailer)
 	}
 
-	private suspend fun resolveRemoteTrailer(itemId: UUID): String? {
+	private suspend fun resolveRemoteTrailer(itemId: UUID): HoverPreview? {
 		val item = api.userLibraryApi.getItem(itemId = itemId).content
 		val candidates = item.remoteTrailers.orEmpty()
 			.mapNotNull { it.url?.trim()?.takeIf(String::isNotEmpty) }
 
 		// Prefer direct video files over generic URLs
-		return candidates.firstOrNull(::hasVideoFileExtension)
+		val url = candidates.firstOrNull(::hasVideoFileExtension)
 			?: candidates.firstOrNull { !isUnsupportedPageUrl(it) }
+			?: return null
+		return HoverPreview(url = url)
 	}
 
-	private suspend fun resolveThemeVideo(itemId: UUID): String? {
+	private suspend fun resolveThemeVideo(itemId: UUID): HoverPreview? {
 		val media = api.libraryApi.getThemeMedia(
 			itemId = itemId,
 			inheritFromParent = false,
 		).content
 		val themeVideo = media.themeVideosResult?.items?.firstOrNull() ?: return null
-		return getVideoStreamUrl(themeVideo.id)
+		return resolveVideoItem(themeVideo)
 	}
 
-	private fun getVideoStreamUrl(trailerId: UUID): String = api.videosApi.getVideoStreamUrl(
-		itemId = trailerId,
-		static = true,
-	)
+	private fun resolveVideoItem(item: BaseItemDto): HoverPreview {
+		val mediaSources = item.mediaSources.orEmpty()
+		val mediaSource = mediaSources.firstOrNull { it.id == item.id.toString() } ?: mediaSources.firstOrNull()
+		val url = api.videosApi.getVideoStreamUrl(
+			itemId = item.id,
+			mediaSourceId = mediaSource?.id,
+			static = true,
+		)
+		val subtitles = mediaSource?.let { resolveSubtitles(item, it) }.orEmpty()
+		return HoverPreview(url = url, subtitles = subtitles)
+	}
+
+	private fun resolveSubtitles(
+		item: BaseItemDto,
+		mediaSource: MediaSourceInfo,
+	): List<HoverPreviewSubtitle> {
+		val defaultSubtitleIndex = mediaSource.defaultSubtitleStreamIndex?.takeIf { it >= 0 }
+		val mediaSourceId = mediaSource.id ?: item.id.toString()
+		return mediaSource.mediaStreams.orEmpty()
+			.filter { it.type == MediaStreamType.SUBTITLE }
+			.filter { it.isExternal || it.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL }
+			.mapNotNull { stream ->
+				val format = stream.path
+					?.substringAfterLast('.', missingDelimiterValue = "")
+					?.lowercase(Locale.ROOT)
+					?.takeIf { it.isNotBlank() }
+					?: stream.codec?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+					?: return@mapNotNull null
+				val mimeType = runCatching { getSubtitleMediaStreamCodec(stream) }
+					.getOrElse { getFfmpegSubtitleMimeType(format) }
+				val subtitleUrl = api.subtitleApi.getSubtitleUrl(
+					routeItemId = item.id,
+					routeMediaSourceId = mediaSourceId,
+					routeIndex = stream.index,
+					routeFormat = format,
+				)
+				HoverPreviewSubtitle(
+					streamIndex = stream.index,
+					url = subtitleUrl,
+					mimeType = mimeType,
+					language = stream.language,
+					label = stream.displayTitle ?: stream.title,
+					isDefault = defaultSubtitleIndex?.let { stream.index == it } ?: stream.isDefault,
+					isForced = stream.isForced,
+				)
+			}
+	}
 
 	private fun hasVideoFileExtension(rawUrl: String): Boolean {
 		val path = Uri.parse(rawUrl).path?.lowercase(Locale.ROOT) ?: return false
@@ -164,14 +244,14 @@ class HoverPreviewRepository(
  * Any focus, visibility, item or main playback state change cancels the pending work.
  */
 @Composable
-internal fun rememberHoverPreviewUrl(
+internal fun rememberHoverPreview(
 	itemId: UUID?,
 	itemType: BaseItemKind?,
 	fallbackItemId: UUID?,
 	enabled: Boolean,
 	focused: Boolean,
 	attached: Boolean,
-): String? {
+): HoverPreview? {
 	val playbackManager = koinInject<PlaybackManager>()
 	val playState by playbackManager.state.playState.collectAsState()
 	val repository = koinInject<HoverPreviewRepository>()
@@ -179,7 +259,7 @@ internal fun rememberHoverPreviewUrl(
 	val eligible = enabled && itemId != null && itemType != null && itemType in HOVER_PREVIEW_ITEM_TYPES
 	val playbackActive = playState == PlayState.PLAYING
 
-	val url by produceState<String?>(
+	val preview by produceState<HoverPreview?>(
 		null,
 		itemId,
 		fallbackItemId,
@@ -204,7 +284,7 @@ internal fun rememberHoverPreviewUrl(
 		}
 	}
 
-	return url?.takeIf { focused && attached && eligible && !playbackActive }
+	return preview?.takeIf { focused && attached && eligible && !playbackActive }
 }
 
 /**
@@ -215,6 +295,7 @@ internal fun rememberHoverPreviewUrl(
 @OptIn(UnstableApi::class)
 class HoverPreviewOverlay(
 	context: Context,
+	private val userPreferences: UserPreferences,
 ) {
 	private val density = context.resources.displayMetrics.density
 
@@ -256,6 +337,27 @@ class HoverPreviewOverlay(
 			isFocusableInTouchMode = false
 			isClickable = false
 			importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+			subtitleView?.apply {
+				setFixedTextSize(TypedValue.COMPLEX_UNIT_DIP, userPreferences[UserPreferences.subtitlesTextSize])
+				setBottomPaddingFraction(userPreferences[UserPreferences.subtitlesOffsetPosition])
+				val strokeColor = userPreferences[UserPreferences.subtitleTextStrokeColor].toInt()
+				setStyle(
+					CaptionStyleCompat(
+						userPreferences[UserPreferences.subtitlesTextColor].toInt(),
+						userPreferences[UserPreferences.subtitlesBackgroundColor].toInt(),
+						Color.TRANSPARENT,
+						if (Color.alpha(strokeColor) == 0) CaptionStyleCompat.EDGE_TYPE_NONE
+						else CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+						strokeColor,
+						TypefaceCompat.create(
+							anchor.context,
+							Typeface.DEFAULT,
+							userPreferences[UserPreferences.subtitlesTextWeight],
+							false,
+						),
+					)
+				)
+			}
 		}
 		anchorView = anchor
 		rootView = root
@@ -414,17 +516,17 @@ class HoverPreviewOverlay(
 @OptIn(UnstableApi::class)
 @Composable
 internal fun HoverPreviewVideo(
-	url: String,
+	preview: HoverPreview,
 	title: String?,
 	anchorView: View,
 ) {
 	val httpDataSourceFactory = koinInject<HttpDataSource.Factory>()
 	val overlay = koinInject<HoverPreviewOverlay>()
 
-	var failed by remember(url) { mutableStateOf(false) }
+	var failed by remember(preview) { mutableStateOf(false) }
 	if (failed) return
 
-	val exoPlayer = remember(url) {
+	val exoPlayer = remember(preview) {
 		ExoPlayer.Builder(anchorView.context)
 			.setMediaSourceFactory(
 				DefaultMediaSourceFactory(
@@ -447,7 +549,7 @@ internal fun HoverPreviewVideo(
 
 	SideEffect { overlay.setTitle(title) }
 
-	DisposableEffect(exoPlayer, url, anchorView) {
+	DisposableEffect(exoPlayer, preview, anchorView) {
 		val listener = object : Player.Listener {
 			override fun onVideoSizeChanged(videoSize: VideoSize) {
 				if (videoSize.width > 0 && videoSize.height > 0) {
@@ -461,6 +563,33 @@ internal fun HoverPreviewVideo(
 				overlay.onFirstFrame(exoPlayer)
 			}
 
+			override fun onTracksChanged(tracks: Tracks) {
+				val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+				if (textGroups.isNotEmpty() && textGroups.none { it.isSelected }) {
+					val defaultSubtitle = preview.subtitles.firstOrNull { it.isDefault }
+						?: preview.subtitles.firstOrNull()
+					val targetGroup = defaultSubtitle?.let { subtitle ->
+						textGroups.firstOrNull { group ->
+							(0 until group.length).any { index ->
+								group.getTrackFormat(index).id
+									?.endsWith(":JF_EXTERNAL:${subtitle.streamIndex}") == true
+							}
+						}
+					} ?: textGroups.first()
+					exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+						.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+						.addOverride(TrackSelectionOverride(targetGroup.mediaTrackGroup, 0))
+						.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+						.build()
+				}
+			}
+
+			override fun onCues(cues: CueGroup) {
+				if (cues.cues.isNotEmpty()) {
+					Timber.d("Hover preview cues: %d", cues.cues.size)
+				}
+			}
+
 			override fun onPlayerError(error: PlaybackException) {
 				Timber.w(error, "Hover preview playback failed")
 				failed = true
@@ -469,7 +598,7 @@ internal fun HoverPreviewVideo(
 
 		overlay.show(anchorView, exoPlayer, title)
 		exoPlayer.addListener(listener)
-		exoPlayer.setMediaItem(MediaItem.fromUri(url))
+		exoPlayer.setMediaItem(preview.toMediaItem())
 		exoPlayer.prepare()
 		exoPlayer.playWhenReady = true
 
@@ -481,3 +610,20 @@ internal fun HoverPreviewVideo(
 		}
 	}
 }
+
+private fun HoverPreview.toMediaItem(): MediaItem = MediaItem.Builder()
+	.setUri(url)
+	.setSubtitleConfigurations(subtitles.map { it.toSubtitleConfiguration() })
+	.build()
+
+private fun HoverPreviewSubtitle.toSubtitleConfiguration(): MediaItem.SubtitleConfiguration =
+	MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
+		.setId("JF_EXTERNAL:$streamIndex")
+		.setMimeType(mimeType)
+		.setLanguage(language)
+		.setLabel(label)
+		.setSelectionFlags(
+			(if (isDefault) C.SELECTION_FLAG_DEFAULT else 0) or
+				(if (isForced) C.SELECTION_FLAG_FORCED else 0)
+		)
+		.build()

@@ -346,7 +346,7 @@ private fun CardViewHolderContent(
 	val displayConfig = remember(item, imageType, uniformAspect) { item?.getDisplayConfig(imageType, uniformAspect) }
 	if (item == null || displayConfig == null) return
 
-	val previewUrl = rememberHoverPreviewUrl(
+	val preview = rememberHoverPreview(
 		itemId = item.baseItem?.id,
 		itemType = item.baseItem?.type,
 		fallbackItemId = item.baseItem?.seriesId,
@@ -354,9 +354,9 @@ private fun CardViewHolderContent(
 		focused = focused,
 		attached = attached,
 	)
-	if (previewUrl != null) {
+	if (preview != null) {
 		HoverPreviewVideo(
-			url = previewUrl,
+			preview = preview,
 			title = previewTitle,
 			anchorView = anchorView,
 		)
