@@ -20,6 +20,7 @@ fun DreamHost() {
 		showClock = when (userPreferences[UserPreferences.clockBehavior]) {
 			ClockBehavior.ALWAYS, ClockBehavior.IN_MENUS -> true
 			else -> false
-		}
+		},
+		onShowcaseFinished = viewModel::requestNextShowcase,
 	)
 }

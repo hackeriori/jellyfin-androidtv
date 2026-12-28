@@ -611,7 +611,7 @@ internal fun HoverPreviewVideo(
 	}
 }
 
-private fun HoverPreview.toMediaItem(): MediaItem = MediaItem.Builder()
+internal fun HoverPreview.toMediaItem(): MediaItem = MediaItem.Builder()
 	.setUri(url)
 	.setSubtitleConfigurations(subtitles.map { it.toSubtitleConfiguration() })
 	.build()

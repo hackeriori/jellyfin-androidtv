@@ -1,7 +1,6 @@
 package org.jellyfin.androidtv.integration.dream.composable
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,6 +15,7 @@ import org.jellyfin.androidtv.integration.dream.model.DreamContent
 fun DreamView(
 	content: DreamContent,
 	showClock: Boolean,
+	onShowcaseFinished: () -> Unit,
 ) = Box(
 	modifier = Modifier
 		.fillMaxSize()
@@ -23,13 +23,13 @@ fun DreamView(
 	AnimatedContent(
 		targetState = content,
 		transitionSpec = {
-			fadeIn(tween(durationMillis = 1_000)) togetherWith fadeOut(snap(delayMillis = 1_000))
+			fadeIn(tween(durationMillis = 500)) togetherWith fadeOut(tween(durationMillis = 500))
 		},
 		label = "DreamContentTransition"
 	) { content ->
 		when (content) {
 			DreamContent.Logo -> DreamContentLogo()
-			is DreamContent.LibraryShowcase -> DreamContentLibraryShowcase(content)
+			is DreamContent.LibraryShowcase -> DreamContentLibraryShowcase(content, onShowcaseFinished)
 			is DreamContent.NowPlaying -> DreamContentNowPlaying(content)
 		}
 	}
