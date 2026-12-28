@@ -5,6 +5,8 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.LruCache
 import android.util.TypedValue
 import android.view.LayoutInflater
@@ -76,6 +78,7 @@ private const val PREVIEW_FADE_IN_DURATION_MS = 200L
 private const val PREVIEW_OVERLAY_TRANSLATION_Z = 1000f
 private const val PREVIEW_EDGE_MARGIN_DP = 12f
 private const val MIN_SCALE = 0.01f
+private const val PREVIEW_PROGRESS_UPDATE_INTERVAL_MS = 100L
 
 private val HOVER_PREVIEW_ITEM_TYPES = setOf(
 	BaseItemKind.MOVIE,
@@ -304,8 +307,18 @@ class HoverPreviewOverlay(
 	private var previewView: ViewGroup? = null
 	private var playerView: PlayerView? = null
 	private var titleView: TextView? = null
+	private var progressTrack: View? = null
+	private var progressFill: View? = null
 	private var currentPlayer: ExoPlayer? = null
 	private var aspectRatio: Float = DEFAULT_PREVIEW_ASPECT_RATIO
+
+	private val handler = Handler(Looper.getMainLooper())
+	private val progressUpdater = object : Runnable {
+		override fun run() {
+			updateProgress()
+			handler.postDelayed(this, PREVIEW_PROGRESS_UPDATE_INTERVAL_MS)
+		}
+	}
 
 	private val visibleRect = Rect()
 	private val anchorLocation = IntArray(2)
@@ -364,13 +377,36 @@ class HoverPreviewOverlay(
 		previewView = preview
 		playerView = view
 		this.titleView = preview.findViewById(R.id.hover_preview_title)
+		this.progressTrack = preview.findViewById(R.id.hover_preview_progress_track)
+		this.progressFill = preview.findViewById(R.id.hover_preview_progress_fill)
 		currentPlayer = exoPlayer
 		aspectRatio = DEFAULT_PREVIEW_ASPECT_RATIO
 		setTitle(title)
+		updateProgress()
 
 		root.addView(preview, createLayoutParams(root, 0, 0))
 		root.viewTreeObserver.addOnPreDrawListener(preDrawListener)
 		updatePosition()
+		handler.removeCallbacks(progressUpdater)
+		handler.post(progressUpdater)
+	}
+
+	private fun updateProgress() {
+		val player = currentPlayer ?: return
+		val track = progressTrack ?: return
+		val fill = progressFill ?: return
+		val duration = player.duration
+		val progress = if (duration > 0) {
+			(player.currentPosition.toFloat() / duration).coerceIn(0f, 1f)
+		} else {
+			0f
+		}
+		val targetWidth = (track.width * progress).roundToInt()
+		val layoutParams = fill.layoutParams
+		if (layoutParams != null && layoutParams.width != targetWidth) {
+			layoutParams.width = targetWidth
+			fill.layoutParams = layoutParams
+		}
 	}
 
 	fun setTitle(title: String?) {
@@ -491,6 +527,7 @@ class HoverPreviewOverlay(
 		else ViewGroup.LayoutParams(width, height)
 
 	private fun cleanup() {
+		handler.removeCallbacks(progressUpdater)
 		val root = rootView
 		if (root != null) {
 			val observer = root.viewTreeObserver
@@ -506,6 +543,8 @@ class HoverPreviewOverlay(
 		previewView = null
 		playerView = null
 		titleView = null
+		progressTrack = null
+		progressFill = null
 		currentPlayer = null
 	}
 }
